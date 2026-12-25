@@ -37,6 +37,8 @@ export function connectAI(options: {
 export class AISession {
   readonly info: Readonly<{
     grantId: string;
+    /** True when the app stays connected until the user revokes it. */
+    unlimited?: boolean;
     expiresAt: number;
     remaining: number;
     provider: string;

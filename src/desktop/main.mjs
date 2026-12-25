@@ -227,10 +227,7 @@ else {
               break;
             }
             case "approve":
-              controller.approve(input.id, input.profileId, {
-                minutes: input.minutes,
-                requests: input.requests,
-              });
+              controller.approve(input.id, input.profileId);
               break;
             case "deny":
               controller.deny(input.id);

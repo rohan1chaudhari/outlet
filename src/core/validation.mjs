@@ -9,8 +9,14 @@ export const DEFAULT_PORT = 4360;
 // HTTP body limit (6 MiB) still bounds everything a request can carry.
 export const MAX_MESSAGE_CHARS = 600000;
 export const GENERATION_TIMEOUT_MS = 300000;
-export const SESSION_MINUTES = [15, 30, 60, 1440, 10080];
-export const SESSION_REQUESTS = [5, 20, 100, 1000];
+// An approved app stays connected until it is revoked. Apps written for the
+// earlier limited sessions still read these two fields, so they get values
+// that never run out.
+export const NO_LIMITS = {
+  unlimited: true,
+  remaining: 1000000,
+  expiresAt: Date.UTC(9999, 0, 1),
+};
 // Chrome gives every extension a fixed 32-letter ID (letters a to p) and
 // sends it as the Origin of the extension's own requests. There is no host
 // to show, so the desktop dialog names it as an extension.
