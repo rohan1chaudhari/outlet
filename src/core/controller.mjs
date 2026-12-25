@@ -12,23 +12,67 @@ import { RequestHistory } from "./history.mjs";
 
 const hash = (value) => createHash("sha256").update(value).digest("base64url");
 export class ConnectorController extends EventEmitter {
-  constructor({ providers, now = Date.now, history = new RequestHistory() }) {
+  constructor({
+    providers,
+    now = Date.now,
+    history = new RequestHistory(),
+    vault = null,
+  }) {
     super();
     this.providers = providers;
     this.now = now;
     this.history = history;
+    this.vault = vault;
+    this.saving = Promise.resolve();
     this.pairings = new Map();
     this.grants = new Map();
     this.tokens = new Map();
+    this.restoreGrants();
     this.requests = new Map();
     this.rates = new Map();
     this.active = null;
-    this.paused = false;
+    // Sessions survive a restart, so a pause has to as well.
+    this.paused = vault?.data.paused === true;
     this.cleanupTimer = setInterval(() => this.cleanup(), 15000);
     this.cleanupTimer.unref();
   }
   changed() {
     this.emit("change");
+  }
+  // Approved app sessions survive a restart: each grant is kept in the
+  // encrypted vault with the hashes of its tokens (never the tokens), and is
+  // dropped when it expires, is revoked, or its account is disconnected.
+  restoreGrants() {
+    const saved = this.vault?.data.appGrants;
+    if (!Array.isArray(saved)) return;
+    for (const { tokenHashes, ...grant } of saved) {
+      if (
+        typeof grant?.id !== "string" ||
+        typeof grant.origin !== "string" ||
+        !Number.isFinite(grant.expiresAt) ||
+        grant.expiresAt <= this.now()
+      )
+        continue;
+      this.grants.set(grant.id, grant);
+      for (const tokenHash of Array.isArray(tokenHashes) ? tokenHashes : [])
+        if (typeof tokenHash === "string") this.tokens.set(tokenHash, grant.id);
+    }
+    if (this.grants.size !== saved.length) this.saveGrants();
+  }
+  saveGrants() {
+    if (!this.vault) return this.saving;
+    const hashes = new Map();
+    for (const [tokenHash, id] of this.tokens)
+      hashes.set(id, [...(hashes.get(id) || []), tokenHash]);
+    this.vault.data.appGrants = [...this.grants.values()].map((grant) => ({
+      ...grant,
+      tokenHashes: hashes.get(grant.id) || [],
+    }));
+    this.saving = this.vault.save().catch(() => {});
+    return this.saving;
+  }
+  flush() {
+    return this.saving;
   }
   cleanup() {
     const now = this.now();
@@ -126,6 +170,7 @@ export class ConnectorController extends EventEmitter {
     this.grants.set(grant.id, grant);
     p.status = "approved";
     p.grantId = grant.id;
+    this.saveGrants();
     this.changed();
     return grant.id;
   }
@@ -162,6 +207,7 @@ export class ConnectorController extends EventEmitter {
     if (!p.token) {
       p.token = randomBytes(32).toString("base64url");
       this.tokens.set(hash(p.token), grant.id);
+      this.saveGrants();
     }
     return {
       token: p.token,
@@ -243,6 +289,7 @@ export class ConnectorController extends EventEmitter {
     });
     this.active = record;
     grant.remaining--;
+    this.saveGrants();
     const stop = () => controller.abort();
     signal?.addEventListener("abort", stop, { once: true });
     if (signal?.aborted) controller.abort();
@@ -321,6 +368,7 @@ export class ConnectorController extends EventEmitter {
     this.grants.delete(id);
     for (const [key, value] of this.tokens)
       if (value === id) this.tokens.delete(key);
+    this.saveGrants();
     for (const item of this.requests.values())
       if (item.grantId === id) item.controller?.abort();
     for (const p of this.pairings.values())
@@ -336,6 +384,10 @@ export class ConnectorController extends EventEmitter {
   }
   pause(value) {
     this.paused = !!value;
+    if (this.vault) {
+      this.vault.data.paused = this.paused;
+      this.saving = this.vault.save().catch(() => {});
+    }
     if (value) this.active?.controller?.abort();
     this.changed();
   }
@@ -382,6 +434,7 @@ export class ConnectorController extends EventEmitter {
       historyError: this.history.error,
     };
   }
+  // Quitting ends running requests but keeps approved sessions on disk.
   close() {
     clearInterval(this.cleanupTimer);
     this.active?.controller?.abort();

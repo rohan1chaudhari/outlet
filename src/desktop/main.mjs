@@ -136,7 +136,7 @@ else {
           openExternal: (url) => shell.openExternal(url),
         });
         history = new RequestHistory(vault, { onChange: notify });
-        controller = new ConnectorController({ providers, history });
+        controller = new ConnectorController({ providers, history, vault });
         controller.on("change", notify);
         providers.on("change", notify);
         server = createConnectorServer(controller);
@@ -339,6 +339,7 @@ else {
           Promise.allSettled([
             providers?.setup.cancelAndWait(),
             history?.flush(),
+            controller?.flush(),
           ]).finally(() => {
             quitReady = true;
             app.quit();

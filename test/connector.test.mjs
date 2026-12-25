@@ -388,3 +388,94 @@ test("a 7-day, 1,000-request session can be approved; other lengths cannot", (t)
   assert.throws(() => c.approve(q.pairingId, "test", { minutes: 45, requests: 5 }), { code: "invalid_request" });
   assert.throws(() => c.approve(q.pairingId, "test", { minutes: 60, requests: 50 }), { code: "invalid_request" });
 });
+
+test("approved sessions survive a restart; revocation and expiry remove them from disk", async (t) => {
+  let now = Date.now();
+  const vault = { data: {}, saves: 0, save: async () => void vault.saves++ };
+  const providers = {
+    getPublic: () => profile,
+    publicProfiles: () => [profile],
+    generate: async () => ({ output: "hello", provider: "fake", toolCalls: 0 }),
+  };
+  const start = () => {
+    const c = new ConnectorController({ providers, vault, now: () => now });
+    t.after(() => c.close());
+    return c;
+  };
+  const first = start();
+  const verifier = randomBytes(32).toString("base64url");
+  const p = first.createPairing(origin, {
+    name: "Test app",
+    purpose: "Test inference",
+    requires: ["text"],
+    codeChallenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+  first.approve(p.pairingId, "test", { minutes: 15, requests: 5 });
+  const { token } = first.exchange(origin, {
+    pairingId: p.pairingId,
+    codeVerifier: verifier,
+  });
+  await first.generate(first.authenticate(origin, token), request(), null, () => {});
+  await first.flush();
+  first.close();
+  assert.ok(!JSON.stringify(vault.data).includes(token), "raw token is never stored");
+
+  const second = start();
+  const grant = second.authenticate(origin, token);
+  assert.equal(grant.remaining, 4, "the allowance carries over");
+  assert.throws(() => second.authenticate("https://other.test", token), /Reconnect/);
+  second.revoke(grant.id);
+  await second.flush();
+  second.close();
+  assert.throws(() => start().authenticate(origin, token), /Reconnect/);
+
+  const third = start();
+  const q = third.createPairing(origin, {
+    name: "Test app",
+    purpose: "Test inference",
+    requires: ["text"],
+    codeChallenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+  third.approve(q.pairingId, "test", { minutes: 15, requests: 5 });
+  const again = third.exchange(origin, { pairingId: q.pairingId, codeVerifier: verifier });
+  third.close();
+  now += 16 * 60000;
+  assert.throws(() => start().authenticate(origin, again.token), /Reconnect/);
+  assert.equal(vault.data.appGrants.length, 0, "expired grants are dropped from disk");
+});
+
+test("a pause survives a restart, so kept sessions stay paused until resumed", async (t) => {
+  const vault = { data: {}, save: async () => {} };
+  const providers = {
+    getPublic: () => profile,
+    publicProfiles: () => [profile],
+    generate: async () => ({ output: "hello", provider: "fake", toolCalls: 0 }),
+  };
+  const start = () => {
+    const c = new ConnectorController({ providers, vault });
+    t.after(() => c.close());
+    return c;
+  };
+  const verifier = randomBytes(32).toString("base64url");
+  const first = start();
+  const p = first.createPairing(origin, {
+    name: "Test app",
+    purpose: "Test inference",
+    requires: ["text"],
+    codeChallenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+  first.approve(p.pairingId, "test", { minutes: 15, requests: 5 });
+  const { token } = first.exchange(origin, { pairingId: p.pairingId, codeVerifier: verifier });
+  first.pause(true);
+  await first.flush();
+  first.close();
+
+  const second = start();
+  const grant = second.authenticate(origin, token);
+  assert.equal(second.snapshot().paused, true);
+  await assert.rejects(second.generate(grant, request(), null, () => {}), { code: "paused" });
+  second.pause(false);
+  await second.flush();
+  second.close();
+  assert.equal(start().paused, false);
+});
