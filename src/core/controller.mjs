@@ -5,37 +5,78 @@ import {
   pairingInput,
   validateOutput,
   GENERATION_TIMEOUT_MS,
-  SESSION_MINUTES,
-  SESSION_REQUESTS,
+  NO_LIMITS,
 } from "./validation.mjs";
 import { RequestHistory } from "./history.mjs";
 
 const hash = (value) => createHash("sha256").update(value).digest("base64url");
 export class ConnectorController extends EventEmitter {
-  constructor({ providers, now = Date.now, history = new RequestHistory() }) {
+  constructor({
+    providers,
+    now = Date.now,
+    history = new RequestHistory(),
+    vault = null,
+  }) {
     super();
     this.providers = providers;
     this.now = now;
     this.history = history;
+    this.vault = vault;
+    this.saving = Promise.resolve();
     this.pairings = new Map();
     this.grants = new Map();
     this.tokens = new Map();
+    this.restoreGrants();
     this.requests = new Map();
     this.rates = new Map();
     this.active = null;
-    this.paused = false;
+    // Sessions survive a restart, so a pause has to as well.
+    this.paused = vault?.data.paused === true;
     this.cleanupTimer = setInterval(() => this.cleanup(), 15000);
     this.cleanupTimer.unref();
   }
   changed() {
     this.emit("change");
   }
+  // Approved app sessions survive a restart: each grant is kept in the
+  // encrypted vault with the hashes of its tokens (never the tokens), and is
+  // dropped when it is revoked or its account is disconnected. A grant with an
+  // expiry was approved for a limited time, so it is not quietly extended.
+  restoreGrants() {
+    const saved = this.vault?.data.appGrants;
+    if (!Array.isArray(saved)) return;
+    for (const { tokenHashes, ...grant } of saved) {
+      if (
+        typeof grant?.id !== "string" ||
+        typeof grant.origin !== "string" ||
+        "expiresAt" in grant
+      )
+        continue;
+      this.grants.set(grant.id, grant);
+      for (const tokenHash of Array.isArray(tokenHashes) ? tokenHashes : [])
+        if (typeof tokenHash === "string") this.tokens.set(tokenHash, grant.id);
+    }
+    if (this.grants.size !== saved.length) this.saveGrants();
+  }
+  saveGrants() {
+    if (!this.vault) return this.saving;
+    const hashes = new Map();
+    for (const [tokenHash, id] of this.tokens)
+      hashes.set(id, [...(hashes.get(id) || []), tokenHash]);
+    this.vault.data.appGrants = [...this.grants.values()].map((grant) => ({
+      ...grant,
+      tokenHashes: hashes.get(grant.id) || [],
+    }));
+    this.saving = this.vault.save().catch(() => {});
+    return this.saving;
+  }
+  flush() {
+    return this.saving;
+  }
   cleanup() {
     const now = this.now();
     for (const [id, p] of this.pairings)
       if (p.expiresAt <= now) this.pairings.delete(id);
-    for (const grant of this.grants.values())
-      if (grant.expiresAt <= now) this.revoke(grant.id, "expired");
     for (const [key, value] of this.rates)
       if (value.until <= now) this.rates.delete(key);
     for (const [id, request] of this.requests)
@@ -62,8 +103,6 @@ export class ConnectorController extends EventEmitter {
     const existing = [...this.grants.values()].find(
       (g) =>
         g.origin === origin &&
-        g.remaining > 0 &&
-        g.expiresAt > this.now() &&
         body.requires.every((cap) => g.capabilities.includes(cap)),
     );
     const pairing = {
@@ -89,7 +128,7 @@ export class ConnectorController extends EventEmitter {
     };
   }
   // These methods are called only by the desktop IPC controller, never HTTP.
-  approve(pairingId, profileId, { minutes = 30, requests = 20 } = {}) {
+  approve(pairingId, profileId) {
     const p = this.pairings.get(pairingId);
     this.requirePending(p);
     const profile = this.providers.getPublic(profileId);
@@ -103,11 +142,6 @@ export class ConnectorController extends EventEmitter {
         "unsupported_capability",
         "This connection cannot provide everything the app requires.",
       );
-    if (
-      !SESSION_MINUTES.includes(minutes) ||
-      !SESSION_REQUESTS.includes(requests)
-    )
-      fail("invalid_request", "Choose one of the available session limits.");
     const grant = {
       id: randomBytes(16).toString("hex"),
       origin: p.origin,
@@ -119,13 +153,11 @@ export class ConnectorController extends EventEmitter {
       billing: profile.billing,
       capabilities: p.requires,
       createdAt: this.now(),
-      expiresAt: this.now() + minutes * 60000,
-      remaining: requests,
-      initialAllowance: requests,
     };
     this.grants.set(grant.id, grant);
     p.status = "approved";
     p.grantId = grant.id;
+    this.saveGrants();
     this.changed();
     return grant.id;
   }
@@ -157,17 +189,17 @@ export class ConnectorController extends EventEmitter {
       fail("permission_denied", "You declined this app in the connector.", 403);
     if (p.status === "pending") return { pending: true };
     const grant = this.grants.get(p.grantId);
-    if (!grant || grant.expiresAt <= this.now())
+    if (!grant)
       fail("session_expired", "The approved session has ended.", 401);
     if (!p.token) {
       p.token = randomBytes(32).toString("base64url");
       this.tokens.set(hash(p.token), grant.id);
+      this.saveGrants();
     }
     return {
       token: p.token,
       grantId: grant.id,
-      expiresAt: grant.expiresAt,
-      remaining: grant.remaining,
+      ...NO_LIMITS,
       provider: grant.provider,
       billing: grant.billing,
       model: grant.model,
@@ -179,13 +211,13 @@ export class ConnectorController extends EventEmitter {
     const grant =
       typeof token === "string" &&
       this.grants.get(this.tokens.get(hash(token)));
-    if (!grant || grant.origin !== origin || grant.expiresAt <= this.now())
+    if (!grant || grant.origin !== origin)
       fail("session_expired", "Reconnect your AI to authorize this app.", 401);
     return grant;
   }
   async generate(grant, request, signal, emit) {
     // Admission happens after HTTP parsing, using the live grant again.
-    if (!this.grants.has(grant.id) || grant.expiresAt <= this.now())
+    if (!this.grants.has(grant.id))
       fail("session_expired", "This app session has ended.", 401);
     if (this.paused)
       fail("paused", "AI access is paused in the desktop connector.", 423);
@@ -194,12 +226,6 @@ export class ConnectorController extends EventEmitter {
         "busy",
         "Your AI is working on another request. Try again shortly.",
         409,
-      );
-    if (grant.remaining <= 0)
-      fail(
-        "allowance_exhausted",
-        "This app has used its approved request allowance. Reconnect to ask for more.",
-        429,
       );
     if (request.attachments.length && !grant.capabilities.includes("image"))
       fail("permission_denied", "This session does not allow images.", 403);
@@ -242,18 +268,14 @@ export class ConnectorController extends EventEmitter {
       startedAt: record.updatedAt,
     });
     this.active = record;
-    grant.remaining--;
     const stop = () => controller.abort();
     signal?.addEventListener("abort", stop, { once: true });
     if (signal?.aborted) controller.abort();
-    const timeout = setTimeout(
-      stop,
-      Math.min(GENERATION_TIMEOUT_MS, Math.max(1, grant.expiresAt - this.now())),
-    );
+    const timeout = setTimeout(stop, GENERATION_TIMEOUT_MS);
     this.changed();
     emit("started", {
       requestId: request.requestId,
-      remaining: grant.remaining,
+      remaining: NO_LIMITS.remaining,
     });
     try {
       const result = await this.providers.generate(grant.profileId, {
@@ -274,7 +296,7 @@ export class ConnectorController extends EventEmitter {
       const receipt = {
         ...result,
         requestId: request.requestId,
-        remaining: grant.remaining,
+        remaining: NO_LIMITS.remaining,
         model: grant.model,
       };
       record.status = "completed";
@@ -287,7 +309,7 @@ export class ConnectorController extends EventEmitter {
       emit("failed", {
         ...record.error,
         requestId: request.requestId,
-        remaining: grant.remaining,
+        remaining: NO_LIMITS.remaining,
       });
     } finally {
       clearTimeout(timeout);
@@ -317,10 +339,11 @@ export class ConnectorController extends EventEmitter {
   cancel(grant, id) {
     this.requests.get(`${grant.id}:${id}`)?.controller?.abort();
   }
-  revoke(id, reason = "revoked") {
+  revoke(id) {
     this.grants.delete(id);
     for (const [key, value] of this.tokens)
       if (value === id) this.tokens.delete(key);
+    this.saveGrants();
     for (const item of this.requests.values())
       if (item.grantId === id) item.controller?.abort();
     for (const p of this.pairings.values())
@@ -336,6 +359,10 @@ export class ConnectorController extends EventEmitter {
   }
   pause(value) {
     this.paused = !!value;
+    if (this.vault) {
+      this.vault.data.paused = this.paused;
+      this.saving = this.vault.save().catch(() => {});
+    }
     if (value) this.active?.controller?.abort();
     this.changed();
   }
@@ -382,6 +409,7 @@ export class ConnectorController extends EventEmitter {
       historyError: this.history.error,
     };
   }
+  // Quitting ends running requests but keeps approved sessions on disk.
   close() {
     clearInterval(this.cleanupTimer);
     this.active?.controller?.abort();

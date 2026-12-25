@@ -31,7 +31,7 @@ $("connect").onclick = async () => {
     $("connect").textContent = "AI connected ✓";
     $("generate").disabled = false;
     $("status").textContent =
-      `Connected · ${ai.info.billing} · Session ends ${new Date(ai.info.expiresAt).toLocaleTimeString()}`;
+      `Connected · ${ai.info.billing}`;
   } catch (e) {
     $("status").textContent = e.message;
     $("connect").textContent = "Connect my AI ↗";
@@ -88,7 +88,7 @@ $("generate").onclick = async () => {
     caveat.textContent = output.caveat;
     const receipt = document.createElement("div");
     receipt.className = "receipt";
-    receipt.textContent = `↗ From your ${response.provider} connection · ${response.remaining} requests left`;
+    receipt.textContent = `↗ From your ${response.provider} connection`;
     $("result").append(title, numbers, caveat, receipt);
     $("status").textContent =
       "Estimate received. Your app can now ask you to review and save it.";

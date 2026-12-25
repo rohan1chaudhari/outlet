@@ -6,12 +6,8 @@ import { History } from "./History";
 import { CloseIcon, HistoryIcon, RefreshIcon, SettingsIcon } from "./icons";
 import {
   appName,
-  durationLabel,
   modelName,
   providerNames,
-  sessionMinutes,
-  sessionRequests,
-  until,
 } from "./format";
 
 const initial = {
@@ -111,9 +107,6 @@ function Approval({ request, profiles, action, error }) {
       request.requires.every((c) => p.capabilities.includes(c)),
   );
   const [chosen, setChosen] = useState(compatible[0]?.id || "");
-  const [minutes, setMinutes] = useState("30");
-  const [requests, setRequests] = useState("5");
-  const [limits, setLimits] = useState(false);
   const [busy, setBusy] = useState(false);
   const selected = compatible.some((p) => p.id === chosen)
     ? chosen
@@ -126,14 +119,11 @@ function Approval({ request, profiles, action, error }) {
         ? {
             id: request.id,
             profileId: selected,
-            minutes: Number(minutes),
-            requests: Number(requests),
           }
         : { id: request.id },
     );
     setBusy(false);
   };
-  const duration = durationLabel(minutes);
   return (
     <Dialog
       title="Allow access?"
@@ -174,25 +164,9 @@ function Approval({ request, profiles, action, error }) {
       ) : (
         <Notice>Connect an AI account that supports this app first.</Notice>
       )}
-      {limits ? (
-        <div className="field-grid">
-          <SelectField label="For" value={minutes} onChange={setMinutes}>
-            {sessionMinutes.map(([v, label]) => option(String(v), label))}
-          </SelectField>
-          <SelectField label="Up to" value={requests} onChange={setRequests}>
-            {sessionRequests.map((v) => option(String(v), `${v} requests`))}
-          </SelectField>
-        </div>
-      ) : (
-        <div className="limits">
-          <span className="muted">
-            {duration} · {requests} requests
-          </span>
-          <Button variant="ghost" size="sm" onPress={() => setLimits(true)}>
-            Change
-          </Button>
-        </div>
-      )}
+      <p className="muted">
+        Stays connected until you revoke it. Allow only apps you trust.
+      </p>
     </Dialog>
   );
 }
@@ -474,8 +448,8 @@ export function App() {
                 title={appName(grant.origin, grant.name)}
                 detail={
                   <span className="tabular">
-                    {providerNames[grant.provider] || grant.provider} ·{" "}
-                    {grant.remaining} left · until {until(grant.expiresAt)}
+                    {providerNames[grant.provider] || grant.provider}
+                    {grant.model && ` · ${modelName(grant.model)}`}
                   </span>
                 }
               >

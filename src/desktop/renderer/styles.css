@@ -171,11 +171,6 @@ p.notice {
   font-weight: 500;
   margin-bottom: 6px;
 }
-.field-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-}
 .approval-site {
   display: flex;
   flex-direction: column;
@@ -203,12 +198,6 @@ p.notice {
   font-variant-numeric: tabular-nums;
   letter-spacing: 4px;
   line-height: 1;
-}
-.limits {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
 }
 .setting-row {
   width: 100%;

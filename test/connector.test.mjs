@@ -43,7 +43,7 @@ function setup(
     return { ...p, verifier, site };
   };
   const approve = (p) => {
-    c.approve(p.pairingId, "test", { minutes: 15, requests: 5 });
+    c.approve(p.pairingId, "test");
     return c.exchange(p.site, {
       pairingId: p.pairingId,
       codeVerifier: p.verifier,
@@ -113,13 +113,13 @@ test("a website cannot grant its own access; native approval and proof are both 
     { code: "invalid_pairing_proof" },
   );
   const s = approve(p);
-  assert.equal(c.authenticate(origin, s.token).remaining, 5);
+  assert.equal(c.authenticate(origin, s.token).origin, origin);
   assert.throws(() => c.authenticate("https://other.test", s.token), {
     code: "session_expired",
   });
   assert.equal(JSON.stringify(c.snapshot()).includes(s.token), false);
 });
-test("reconnecting an approved origin shares its budget; extra capabilities require approval", async (t) => {
+test("reconnecting an approved origin shares its approval; extra capabilities require approval", async (t) => {
   const { c, pair, approve } = setup(t);
   const s = approve(pair());
   const g = c.authenticate(origin, s.token);
@@ -131,22 +131,18 @@ test("reconnecting an approved origin shares its budget; extra capabilities requ
     codeVerifier: p2.verifier,
   });
   assert.equal(s2.grantId, s.grantId);
-  assert.equal(s2.remaining, 4);
   assert.equal(pair(origin, ["text", "image"]).status, "pending");
   assert.equal(pair("https://other.test").status, "pending");
 });
-test("expiry and revocation invalidate all app tokens", (t) => {
-  const { c, pair, approve, advance } = setup(t);
+test("revocation invalidates one app's tokens and leaves other apps connected", (t) => {
+  const { c, pair, approve } = setup(t);
   const s = approve(pair());
-  advance(16 * 60000);
-  assert.throws(() => c.authenticate(origin, s.token), {
-    code: "session_expired",
-  });
   const s2 = approve(pair("https://new.test"));
   c.revoke(s2.grantId);
   assert.throws(() => c.authenticate("https://new.test", s2.token), {
     code: "session_expired",
   });
+  assert.ok(c.authenticate(origin, s.token));
 });
 test("request IDs prevent duplicate inference, status recovers the retained result", async (t) => {
   let calls = 0;
@@ -373,18 +369,97 @@ test("long transcripts fit; the text limit still holds", () => {
   assert.equal(ask(600000).messages[0].content.length, 600000);
   assert.throws(() => ask(600001), { code: "invalid_request" });
 });
-test("a 7-day, 1,000-request session can be approved; other lengths cannot", (t) => {
-  const { c, pair, advance } = setup(t);
-  const ext = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
-  const p = pair(ext);
-  c.approve(p.pairingId, "test", { minutes: 10080, requests: 1000 });
-  const s = c.exchange(ext, { pairingId: p.pairingId, codeVerifier: p.verifier });
-  assert.equal(s.remaining, 1000);
-  advance(6 * 24 * 3600000);
-  assert.equal(c.authenticate(ext, s.token).remaining, 1000);
-  advance(2 * 24 * 3600000);
-  assert.throws(() => c.authenticate(ext, s.token), { code: "session_expired" });
-  const q = pair();
-  assert.throws(() => c.approve(q.pairingId, "test", { minutes: 45, requests: 5 }), { code: "invalid_request" });
-  assert.throws(() => c.approve(q.pairingId, "test", { minutes: 60, requests: 50 }), { code: "invalid_request" });
+test("an approved app has no time or request limit and works until it is revoked", async (t) => {
+  const { c, pair, approve, advance } = setup(t);
+  const s = approve(pair());
+  assert.equal(s.unlimited, true);
+  assert.ok(s.remaining > 0 && s.expiresAt > Date.now(), "apps that still check limits keep working");
+  for (let i = 0; i < 30; i++) {
+    await c.generate(c.authenticate(origin, s.token), { ...request(), requestId: `many-requests-${i}` }, null, () => {});
+    advance(20 * 24 * 3600000);
+  }
+  const g = c.authenticate(origin, s.token);
+  c.revoke(g.id);
+  assert.throws(() => c.authenticate(origin, s.token), { code: "session_expired" });
+});
+
+test("approved sessions survive a restart; revocation removes them from disk", async (t) => {
+  let now = Date.now();
+  const vault = { data: {}, saves: 0, save: async () => void vault.saves++ };
+  const providers = {
+    getPublic: () => profile,
+    publicProfiles: () => [profile],
+    generate: async () => ({ output: "hello", provider: "fake", toolCalls: 0 }),
+  };
+  const start = () => {
+    const c = new ConnectorController({ providers, vault, now: () => now });
+    t.after(() => c.close());
+    return c;
+  };
+  const first = start();
+  const verifier = randomBytes(32).toString("base64url");
+  const p = first.createPairing(origin, {
+    name: "Test app",
+    purpose: "Test inference",
+    requires: ["text"],
+    codeChallenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+  first.approve(p.pairingId, "test");
+  const { token } = first.exchange(origin, {
+    pairingId: p.pairingId,
+    codeVerifier: verifier,
+  });
+  await first.generate(first.authenticate(origin, token), request(), null, () => {});
+  await first.flush();
+  first.close();
+  assert.ok(!JSON.stringify(vault.data).includes(token), "raw token is never stored");
+
+  const second = start();
+  const grant = second.authenticate(origin, token);
+  assert.equal(grant.origin, origin);
+  assert.throws(() => second.authenticate("https://other.test", token), /Reconnect/);
+  second.revoke(grant.id);
+  await second.flush();
+  second.close();
+  assert.throws(() => start().authenticate(origin, token), /Reconnect/);
+
+  vault.data.appGrants = [{ id: "old", origin, expiresAt: now + 60000, remaining: 5, tokenHashes: [] }];
+  assert.equal(start().grants.size, 0, "an approval with limits is not extended");
+  assert.equal(vault.data.appGrants.length, 0);
+});
+
+test("a pause survives a restart, so kept sessions stay paused until resumed", async (t) => {
+  const vault = { data: {}, save: async () => {} };
+  const providers = {
+    getPublic: () => profile,
+    publicProfiles: () => [profile],
+    generate: async () => ({ output: "hello", provider: "fake", toolCalls: 0 }),
+  };
+  const start = () => {
+    const c = new ConnectorController({ providers, vault });
+    t.after(() => c.close());
+    return c;
+  };
+  const verifier = randomBytes(32).toString("base64url");
+  const first = start();
+  const p = first.createPairing(origin, {
+    name: "Test app",
+    purpose: "Test inference",
+    requires: ["text"],
+    codeChallenge: createHash("sha256").update(verifier).digest("base64url"),
+  });
+  first.approve(p.pairingId, "test");
+  const { token } = first.exchange(origin, { pairingId: p.pairingId, codeVerifier: verifier });
+  first.pause(true);
+  await first.flush();
+  first.close();
+
+  const second = start();
+  const grant = second.authenticate(origin, token);
+  assert.equal(second.snapshot().paused, true);
+  await assert.rejects(second.generate(grant, request(), null, () => {}), { code: "paused" });
+  second.pause(false);
+  await second.flush();
+  second.close();
+  assert.equal(start().paused, false);
 });

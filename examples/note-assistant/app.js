@@ -40,7 +40,7 @@ $("generate").onclick = async () => {
     $("result").textContent = response.output;
     $("result").style.whiteSpace = "pre-wrap";
     $("status").textContent =
-      `From your ${response.provider} connection · ${response.remaining} requests left`;
+      `From your ${response.provider} connection`;
   } catch (e) {
     $("status").textContent = e.message;
     if (e.code === "session_expired") {
