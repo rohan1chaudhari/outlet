@@ -1,6 +1,5 @@
 @import "tailwindcss";
 @import "@heroui/styles";
-@import "@heroui-pro/react/css/components/native-select.css";
 
 :root {
   color-scheme: light;
@@ -170,6 +169,36 @@ p.notice {
   font-size: 12px;
   font-weight: 500;
   margin-bottom: 6px;
+}
+.select-field {
+  position: relative;
+}
+.select-field select {
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 32px 8px 12px;
+  border-radius: var(--field-radius);
+  background: var(--default);
+  color: var(--field-foreground, var(--foreground));
+  font-size: 14px;
+  line-height: 20px;
+  transition: background-color 150ms;
+}
+.select-field select:hover {
+  background: var(--color-default-hover);
+}
+.select-field select:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.select-field svg {
+  position: absolute;
+  top: 10px;
+  right: 8px;
+  color: var(--field-placeholder, var(--muted));
+  pointer-events: none;
 }
 .approval-site {
   display: flex;

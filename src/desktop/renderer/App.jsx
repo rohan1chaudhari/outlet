@@ -1,9 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button, Card, Chip, Spinner, Switch, Tooltip } from "@heroui/react";
-import { NativeSelect } from "@heroui-pro/react/native-select";
 import { Dialog } from "./Dialog";
 import { History } from "./History";
-import { CloseIcon, HistoryIcon, RefreshIcon, SettingsIcon } from "./icons";
+import {
+  ChevronDownIcon,
+  CloseIcon,
+  HistoryIcon,
+  RefreshIcon,
+  SettingsIcon,
+} from "./icons";
 import {
   appName,
   modelName,
@@ -25,24 +30,29 @@ const providers = [
 ];
 
 function SelectField({ label, value, onChange, children }) {
+  const id = useId();
   return (
-    <NativeSelect variant="secondary">
-      <label className="field-label">{label}</label>
-      <NativeSelect.Trigger
-        aria-label={label}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        {children}
-        <NativeSelect.Indicator />
-      </NativeSelect.Trigger>
-    </NativeSelect>
+    <div>
+      <label className="field-label" htmlFor={id}>
+        {label}
+      </label>
+      <div className="select-field">
+        <select
+          id={id}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        >
+          {children}
+        </select>
+        <ChevronDownIcon />
+      </div>
+    </div>
   );
 }
 const option = (value, label) => (
-  <NativeSelect.Option key={value} value={value}>
+  <option key={value} value={value}>
     {label}
-  </NativeSelect.Option>
+  </option>
 );
 
 function IconButton({ label, onPress, children, ...props }) {
@@ -213,9 +223,9 @@ function ProviderSettings({ provider, profile, action, onClose, error }) {
       {error && <Notice>{error}</Notice>}
       <SelectField label="Model" value={model} onChange={setModel}>
         {!profile.models.some((m) => m.id === model) && (
-          <NativeSelect.Option value={model} disabled>
+          <option value={model} disabled>
             {model} (unavailable)
-          </NativeSelect.Option>
+          </option>
         )}
         {profile.models.map((m) => option(m.id, m.name))}
       </SelectField>
