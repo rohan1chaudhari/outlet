@@ -54,7 +54,7 @@ sequenceDiagram
 
 ## Try the desktop app
 
-Local macOS Apple Silicon builds are in `dist/`. Open `dist/mac-arm64/Bring AI.app`. This is an **unsigned development build**, not a notarized public release. Bring AI can install the Codex or Claude client for you, without Node, npm or terminal steps. Existing installations and sign-ins are reused. Developers building the source need Node 22+.
+Local macOS Apple Silicon builds are in `dist/`. Open `dist/mac-arm64/Bring AI.app`. This is an **unsigned development build**, not a notarized public release. Bring AI can install the Codex or Claude client for you, without Node, npm or terminal steps. Existing installations and sign-ins are reused. Developers building the source need Node 22.12+.
 
 1. Open Bring AI. Choose **Install** for a missing Codex or Claude client. Bring AI downloads the provider’s official native installer, installs the client for your user account, then starts browser sign-in. If it is already installed, choose **Sign in** or **Connect**. Progress, Cancel and an **Open browser** fallback appear in the same row. Failed setup offers the fixed official instructions.
 2. In a participating app, choose **Connect my AI**. Allow the browser's local-network permission if requested.
@@ -71,17 +71,14 @@ The model runs at the provider when using Codex or ChatGPT; the credentials and 
 
 ## Run from source
 
-The desktop renderer uses React 19, HeroUI v3 and HeroUI Pro. A developer building the desktop app needs a HeroUI Pro license and CLI sign-in; end users run the bundled app without those development tools. Pro source remains in ignored `node_modules`, separate from this project’s Apache-2.0 code.
+You need Node 22.12 or newer. No accounts, licenses or tokens are required to build or start it.
 
 ```sh
-npm ci --ignore-scripts
-npx heroui-pro login
-npx heroui-pro install react --yes --skip-peers
-npm rebuild electron
+npm ci
 npm start
 ```
 
-`npm start` builds the static UI before launching Electron. The renderer runs from local files with no network access or Node integration. Backend-only checks can run with `npm ci --ignore-scripts && npm test`, without a HeroUI login. CI packages the desktop app only when the `HEROUI_AUTH_TOKEN` repository secret is configured.
+`npm start` builds the static UI and opens the desktop app. The first start also downloads the Electron runtime, about 120 MB. The renderer runs from local files with no network access or Node integration. Backend-only checks can run with `npm ci && npm test`.
 
 Run examples in separate terminals, then open the printed URLs:
 
